@@ -6,7 +6,13 @@ import org.hibernate.Session;
 import org.hibernate.engine.jdbc.spi.JdbcServices;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.internal.AbstractSharedSessionContract;
+import jakarta.persistence.TypedQuery;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
+import org.springframework.data.domain.SliceImpl;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.support.JpaEntityInformation;
+import org.springframework.util.Assert;
 import org.springframework.data.jpa.repository.support.SimpleJpaRepository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,7 +24,7 @@ import java.util.function.Supplier;
  * @author Vlad Mihalcea
  */
 public class BaseJpaRepositoryImpl<T, ID> extends SimpleJpaRepository<T, ID>
-    implements BaseJpaRepository<T, ID> {
+    implements BaseJpaRepository<T, ID>, SlicingBaseJpaRepository<T, ID> {
 
     private final EntityManager entityManager;
     private final JpaEntityInformation entityInformation;
@@ -128,6 +134,39 @@ public class BaseJpaRepositoryImpl<T, ID> extends SimpleJpaRepository<T, ID>
             entityManager.flush();
             return result;
         });
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Slice<T> findAllSlice(Pageable pageable) {
+        return findAllSlice(null, pageable);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Slice<T> findAllSlice(Specification<T> spec, Pageable pageable) {
+        Assert.notNull(pageable, "Pageable must not be null");
+        TypedQuery<T> query = getQuery(spec != null ? spec : (r, q, cb) -> null, pageable.getSort());
+        if (pageable.isUnpaged()) {
+            return new SliceImpl<>(query.getResultList(), pageable, false);
+        }
+        long offset = pageable.getOffset();
+        if (offset > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Page offset exceeds Integer.MAX_VALUE: " + offset);
+        }
+        int pageSize = pageable.getPageSize();
+        query.setFirstResult((int) offset);
+        if (pageSize == Integer.MAX_VALUE) {
+            query.setMaxResults(pageSize);
+            return new SliceImpl<>(query.getResultList(), pageable, false);
+        }
+        query.setMaxResults(pageSize + 1);
+        List<T> content = query.getResultList();
+        boolean hasNext = content.size() > pageSize;
+        if (hasNext) {
+            content = new ArrayList<>(content.subList(0, pageSize));
+        }
+        return new SliceImpl<>(content, pageable, hasNext);
     }
 
     @Override
